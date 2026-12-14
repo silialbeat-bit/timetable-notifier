@@ -19,7 +19,7 @@ async function sendCards(env,chat,rows,caption) {
   const form=new FormData();
   form.set("chat_id",chat);
   const items=rows.map(({image,file_id},i)=>{
-    if (!file_id) form.set("p"+i,new Blob([image],{type:"image/png"}),"card.png");
+    if (!file_id) form.set("p"+i,new Blob([new Uint8Array(image)],{type:"image/png"}),"card.png");
     return {type:"photo",media:file_id||"attach://p"+i};
   });
   const single=rows.length===1;

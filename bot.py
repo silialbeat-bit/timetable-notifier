@@ -2,6 +2,8 @@ import hashlib
 import json
 import os
 import secrets
+import time
+from urllib.error import URLError
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -54,7 +56,15 @@ def check():
             photos[day] = render(date, GROUP, lessons)
             versions[day] = hashlib.sha256(repr(lessons).encode()).hexdigest()
         if photos:
-            publish(photos, versions)
+            for pause in (5, 15, 30, 0):
+                try:
+                    publish(photos, versions)
+                    break
+                except (URLError, TimeoutError) as error:
+                    print("Sync unavailable", type(getattr(error,"reason",error)).__name__,getattr(error,"code",""))
+                    if not pause:
+                        raise
+                    time.sleep(pause)
             print("Cards synced:", len(photos))
             history[key] = {"published":raw}
             STATE.write_text(json.dumps(history, indent=2, sort_keys=True), encoding="utf-8")
