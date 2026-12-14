@@ -29,6 +29,7 @@ def publish(photos, versions):
     body.extend(f"--{boundary}--\r\n".encode())
     req = Request(os.environ["PUBLISH_URL"], bytes(body), {
         "Content-Type": "multipart/form-data; boundary=" + boundary,
+        "User-Agent": "TimetableNotifier/1.0",
         "Authorization": "Bearer " + os.environ["PUBLISH_KEY"],
     })
     with urlopen(req, timeout=60) as response:
