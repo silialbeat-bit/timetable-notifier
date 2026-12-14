@@ -1,69 +1,68 @@
 import hashlib
 import json
 import os
+import secrets
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from telegram_api import Telegram
+from urllib.request import Request, urlopen
+
+from cards import render
 from schedule import links, fetch, extract, GROUP
 
 STATE = Path(__file__).with_name("history.json")
 
-def save(state):
-    tmp = STATE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state["history"], indent=2, sort_keys=True), encoding="utf-8")
-    tmp.replace(STATE)
 
-def check(bot, state):
-    sent = 0
-    history = state.setdefault("history", {})
-    for link, period in links(datetime.now(timezone(timedelta(hours=5))).date()):
+def publish(photos, versions):
+    boundary = secrets.token_hex(18)
+    body = bytearray()
+
+    def part(name, content, suffix=""):
+        body.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"{suffix}\r\n\r\n'.encode())
+        body.extend(content)
+        body.extend(b"\r\n")
+
+    part("versions", json.dumps(versions).encode())
+    for day, image in photos.items():
+        part(day, image, '; filename="card.png"\r\nContent-Type: image/png')
+    body.extend(f"--{boundary}--\r\n".encode())
+    req = Request(os.environ["PUBLISH_URL"], bytes(body), {
+        "Content-Type": "multipart/form-data; boundary=" + boundary,
+        "Authorization": "Bearer " + os.environ["PUBLISH_KEY"],
+    })
+    with urlopen(req, timeout=60) as response:
+        if response.status != 200:
+            raise RuntimeError("Publication failed")
+
+
+def check():
+    history = json.loads(STATE.read_text(encoding="utf-8"))
+    today = datetime.now(timezone(timedelta(hours=5))).date()
+    manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    for link, period in links(today):
         data = fetch(link)
         if not data.startswith(b"%PDF-"):
-            raise ValueError("Получен не PDF")
+            raise ValueError("Invalid PDF")
         raw = hashlib.sha256(data).hexdigest()
         key = hashlib.sha256((period or link).encode()).hexdigest()
-        old = history.get(key, {})
-        from cards import render
-        if old.get("raw")==raw and old.get("cards"):
-            if os.getenv("GITHUB_EVENT_NAME")=="workflow_dispatch":
-                days=extract(data,period)
-                for date,lessons in days.items():
-                    assert render(date,GROUP,lessons).startswith(b"\x89PNG")
-                print("Cards verified",len(days))
+        if not manual and history.get(key, {}).get("published") == raw:
             continue
-        try:
-            days=extract(data,period)
-            cards={}
-            photos=[]
-            for date,lessons in sorted(days.items()):
-                day_key=hashlib.sha256(date.isoformat().encode()).hexdigest()
-                digest=hashlib.sha256(repr(lessons).encode()).hexdigest()
-                cards[day_key]=digest
-                if old.get("cards",{}).get(day_key)!=digest:
-                    photos.append(render(date,GROUP,lessons))
-        except Exception as exc:
-            if old.get("failed")!=raw:
-                bot.call("sendMessage", chat_id=state["chat"], text=f"Не получилось выделить расписание группы {GROUP}. Проверю ещё раз позже.")
-                history[key]=dict(old,failed=raw)
-                save(state)
-            raise RuntimeError("Card processing failed") from exc
+        photos, versions = {}, {}
+        for date, lessons in sorted(extract(data, period).items()):
+            if date < today:
+                continue
+            day = date.isoformat()
+            photos[day] = render(date, GROUP, lessons)
+            versions[day] = hashlib.sha256(repr(lessons).encode()).hexdigest()
         if photos:
-            title="Изменения" if old.get("cards") else "Расписание"
-            bot.album(state["chat"],f"{title} • Группа {GROUP}\n{period}",photos)
-            sent+=len(photos)
-        updated={**history,key:{"raw":raw,"cards":cards}}
-        save(dict(state, history=updated))
-        history = state["history"] = updated
-    return f"Отправлено: {sent}" if sent else "Без изменений"
+            publish(photos, versions)
+            print("Cards synced:", len(photos))
+            history[key] = {"published":raw}
+            STATE.write_text(json.dumps(history, indent=2, sort_keys=True), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    state = {"chat":os.environ["CHAT_ID"],"history":json.loads(STATE.read_text())}
     try:
-        api = Telegram(os.environ["BOT_TOKEN"])
-        if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            assert api.call("getChat",chat_id=state["chat"])["type"]=="private"
-        print(check(api, state))
+        check()
     except Exception as exc:
-        print("Check failed", type(exc).__name__, getattr(exc,"code",""))
+        print("Check failed", type(exc).__name__, getattr(exc, "code", ""))
         raise SystemExit(1)
