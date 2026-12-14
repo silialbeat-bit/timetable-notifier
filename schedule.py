@@ -61,8 +61,8 @@ def clean(value):
     return " ".join((value or "").split())
 
 
-def extract(data):
-    import hashlib, pymupdf
+def extract(data,period):
+    import pymupdf
     with pymupdf.open(stream=data, filetype="pdf") as doc:
         if len(doc) != 1:
             raise ValueError("Unexpected page count")
@@ -77,27 +77,31 @@ def extract(data):
                 j=fields.index(GROUP+"группа")
                 if j<2 or j+2>=len(fields) or "кабин" not in fields[j+2] or "преподав" not in fields[j+1]:
                     continue
-                cells=table.rows[i].cells
-                if not all(cells[k] for k in (0,1,j,j+1,j+2)):
-                    continue
-                top=cells[0][1]
-                bottom=table.bbox[3]
-                parts=[(cells[0][0],cells[1][2]),(cells[j][0],cells[j+2][2])]
-                # Draw only day, lesson number and the chosen group's three columns.
-                width=sum(b-a for a,b in parts)
-                with pymupdf.open() as out:
-                    dst=out.new_page(width=width+20,height=bottom-top+20)
-                    x=10
-                    for a,b in parts:
-                        dst.show_pdf_page(pymupdf.Rect(x,10,x+b-a,10+bottom-top),doc,0,
-                                          clip=pymupdf.Rect(a,top,b,bottom))
-                        x+=b-a
-                    pix=dst.get_pixmap(matrix=pymupdf.Matrix(2,2))
-                    photo=pix.tobytes("png")
-                values=[[clean(r[k]) for k in (0,1,j,j+1,j+2)] for r in rows[i+1:]]
-                if not values or not any(r[0] for r in values):
-                    continue
-                return photo,hashlib.sha256(repr(values).encode()).hexdigest()
+                days={}
+                for row in rows[i+1:]:
+                    label,num,subject,teacher,room=[clean(row[k]) for k in (0,1,j,j+1,j+2)]
+                    if label:
+                        date=parse_date(label,period)
+                        days.setdefault(date,[])
+                    if subject or teacher or room:
+                        if not days or not subject or not num.isdigit():
+                            raise ValueError("Invalid lesson")
+                        days[date].append((int(num),subject,teacher,room))
+                if days:
+                    return days
     raise ValueError("No matching table")
 
 
+def parse_date(label,period):
+    months="января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+    weekdays="понедельник вторник среда четверг пятница суббота воскресенье".split()
+    match=re.search(r"([а-яё]+)\s*(\d{1,2})\s*([а-яё]+)",label.lower())
+    if not match:
+        raise ValueError("Unknown date")
+    day,month=int(match[2]),months.index(match[3])+1
+    dates=[datetime.strptime(d,"%d.%m.%Y").date() for d in re.findall(r"\d{2}\.\d{2}\.\d{4}",period)]
+    for year in sorted({d.year for d in dates}):
+        candidate=datetime(year,month,day).date()
+        if candidate.weekday()==weekdays.index(match[1]) and (len(dates)<2 or min(dates)<=candidate<=max(dates)):
+            return candidate
+    raise ValueError("Weekday or period mismatch")

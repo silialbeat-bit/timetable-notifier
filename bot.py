@@ -23,26 +23,35 @@ def check(bot, state):
         raw = hashlib.sha256(data).hexdigest()
         key = hashlib.sha256((period or link).encode()).hexdigest()
         old = history.get(key, {})
-        if old.get("raw") == raw and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
-            preview, checksum = extract(data)
-            if not preview.startswith(b"\x89PNG") or checksum != old.get("digest"):
-                raise ValueError("Photo verification failed")
-            print("Photo verified")
-        if old.get("raw") == raw:
+        from cards import render
+        if old.get("raw")==raw and old.get("cards"):
+            if os.getenv("GITHUB_EVENT_NAME")=="workflow_dispatch":
+                days=extract(data,period)
+                for date,lessons in days.items():
+                    assert render(date,GROUP,lessons).startswith(b"\x89PNG")
+                print("Cards verified",len(days))
             continue
         try:
-            photo, digest = extract(data)
-        except Exception:
-            if old.get("failed") != raw:
-                bot.call("sendMessage", chat_id=state["chat"], text=f"Не получилось выделить группу {GROUP}. Проверю ещё раз позже.")
-                history[key] = dict(old,failed=raw)
+            days=extract(data,period)
+            cards={}
+            photos=[]
+            for date,lessons in sorted(days.items()):
+                day_key=hashlib.sha256(date.isoformat().encode()).hexdigest()
+                digest=hashlib.sha256(repr(lessons).encode()).hexdigest()
+                cards[day_key]=digest
+                if old.get("cards",{}).get(day_key)!=digest:
+                    photos.append(render(date,GROUP,lessons))
+        except Exception as exc:
+            if old.get("failed")!=raw:
+                bot.call("sendMessage", chat_id=state["chat"], text=f"Не получилось выделить расписание группы {GROUP}. Проверю ещё раз позже.")
+                history[key]=dict(old,failed=raw)
                 save(state)
-            continue
-        if digest != old.get("digest"):
-            title = "Изменения" if old.get("digest") else "Расписание"
-            bot.photo(state["chat"], f"{title} • Группа {GROUP}\n{period}", "schedule.png", photo)
-            sent += 1
-        updated = {**history, key: {"raw": raw, "digest": digest}}
+            raise RuntimeError("Card processing failed") from exc
+        if photos:
+            title="Изменения" if old.get("cards") else "Расписание"
+            bot.album(state["chat"],f"{title} • Группа {GROUP}\n{period}",photos)
+            sent+=len(photos)
+        updated={**history,key:{"raw":raw,"cards":cards}}
         save(dict(state, history=updated))
         history = state["history"] = updated
     return f"Отправлено: {sent}" if sent else "Без изменений"
