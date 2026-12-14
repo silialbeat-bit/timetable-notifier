@@ -23,6 +23,11 @@ def check(bot, state):
         raw = hashlib.sha256(data).hexdigest()
         key = hashlib.sha256((period or link).encode()).hexdigest()
         old = history.get(key, {})
+        if old.get("raw") == raw and os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+            preview, checksum = extract(data)
+            if not preview.startswith(b"\x89PNG") or checksum != old.get("digest"):
+                raise ValueError("Photo verification failed")
+            print("Photo verified")
         if old.get("raw") == raw:
             continue
         try:
@@ -53,4 +58,3 @@ if __name__ == "__main__":
     except Exception as exc:
         print("Check failed", type(exc).__name__, getattr(exc,"code",""))
         raise SystemExit(1)
-
