@@ -15,7 +15,7 @@ async function telegram(env,method,data) {
   return result.result;
 }
 
-async function sendCards(env,chat,rows,caption) {
+async function sendCards(env,chat,rows,caption,backWeek=null) {
   const form=new FormData();
   form.set("chat_id",chat);
   const items=rows.map(({image,file_id},i)=>{
@@ -25,6 +25,9 @@ async function sendCards(env,chat,rows,caption) {
   const single=rows.length===1;
   if (single) {
     form.set("caption",caption);
+    if(backWeek) form.set("reply_markup",JSON.stringify({
+      inline_keyboard:[[button("‹ Назад","week:"+backWeek)]]
+    }));
     if (rows[0].file_id) form.set("photo",rows[0].file_id);
     else {form.set("photo",form.get("p0"));form.delete("p0");}
   } else {
@@ -56,7 +59,7 @@ async function picker(env,chat,cb,action) {
   const start=monday(today()), next=addDays(start,7);
   const display=async(text,inline_keyboard)=>{
     const data={chat_id:chat,text,reply_markup:{inline_keyboard}};
-    if(cb) {
+    if(cb && !cb.message.photo) {
       try {return await telegram(env,"editMessageText",{...data,message_id:cb.message.message_id});}
       catch(e){if(e.code!==400) throw e;}
     }
@@ -79,7 +82,7 @@ async function picker(env,chat,cb,action) {
       " AND day BETWEEN ? AND ? ORDER BY day").bind(today(),today(),localClock(),kind==="day"?day:first,kind==="day"?day:last).all();
     if(results.length){
       const title=kind==="day"?shortDate(day):range(first);
-      return sendCards(env,chat,results,"Расписание • Группа "+env.GROUP+" • "+title);
+      return sendCards(env,chat,results,"Расписание • Группа "+env.GROUP+" • "+title,first);
     }
   }
   const {results}=await env.DB.prepare("SELECT day,end_time FROM cards WHERE day BETWEEN ? AND ? ORDER BY day")

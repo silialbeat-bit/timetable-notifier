@@ -12,10 +12,12 @@ const DB={prepare(sql){
     run(){return {meta:stmt.run(...params)}}}
 },batch(stmts){return stmts.map(x=>x.run())}};
 const env={DB,GROUP:"test",BOT_TOKEN:"demo",WEBHOOK_KEY:"hook",PUBLISH_KEY:"push"};
+const photoMenus=[];
 const jobs=[],ctx={waitUntil(task){jobs.push(task)}},calls=[],menus=[],texts=[];
 global.fetch=async (url,{body})=>{
   const method=url.split("/").pop();
   calls.push(method);
+  if(method==="sendPhoto")photoMenus.push(JSON.parse(body.get("reply_markup")));
   if(["sendMessage","editMessageText"].includes(method)) {
     texts.push(JSON.parse(body).text);
     const buttons=JSON.parse(body).reply_markup?.inline_keyboard;
@@ -26,8 +28,9 @@ global.fetch=async (url,{body})=>{
   return Response.json({ok:true,result});
 };
 let id=0;
-async function click(command,chat=123,textOnly=false){
+async function click(command,chat=123,textOnly=false,fromPhoto=false){
   const message={chat:{type:"private",id:chat},message_id:1,text:command};
+  if(fromPhoto) message.photo=[{file_id:"abc"}];
   const u={update_id:++id,...(textOnly||command.startsWith("/")?{message}:{callback_query:{message,data:command,id:"test",from:{id:chat}}})};
   const r=await worker.fetch(new Request("https://test/telegram",{method:"POST",body:JSON.stringify(u),headers:{"X-Telegram-Bot-Api-Secret-Token":"hook"}}),env,ctx);
   assert.equal(r.status,200);
@@ -63,6 +66,7 @@ await push("a");
 assert.equal(photos(),0);
 await push("b");
 assert.equal(calls.filter(x=>x==="sendPhoto").length,2);
+assert.ok(photoMenus.every(m=>m===null));
 await click("off");
 await push("d");
 assert.equal(calls.filter(x=>x==="sendPhoto").length,3);
@@ -104,6 +108,14 @@ assert.deepEqual(menus.at(-1),["show","menu"]);
 db.exec("UPDATE cards SET end_time='11:20'");
 Date.now=()=>Date.parse("2030-01-01T06:19:59Z");
 await click("day:2030-01-01");
+assert.equal(calls.at(-1),"sendPhoto");
+const back=photoMenus.at(-1).inline_keyboard[0][0];
+assert.equal(back.callback_data,"week:2029-12-31");
+assert.match(back.text,/Назад/);
+await click(back.callback_data,123,false,true);
+assert.equal(calls.at(-1),"sendMessage");
+assert.deepEqual(menus.at(-1),["day:2030-01-01","day:2030-01-02","all:2029-12-31","show","menu"]);
+await click("day:2030-01-02");
 assert.equal(calls.at(-1),"sendPhoto");
 const count=photos();
 Date.now=()=>Date.parse("2030-01-01T06:20:00Z");
