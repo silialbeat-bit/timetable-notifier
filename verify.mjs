@@ -129,11 +129,25 @@ assert.equal(notices().length,3);
 await push("e");
 assert.equal(notices().length,4);
 assert.match(notices().at(-1),/Появилось расписание на следующую неделю/);
+assert.match(notices().at(-1),/31\.12 – 04\.01/);
 assert.equal(menus.at(-1)[0],"all:2029-12-31");
 await click(menus.at(-1)[0]);
 assert.equal(calls.at(-1),"editMessageMedia");
 await push("e");
 assert.equal(notices().length,4);
+for(const day of ["2030-01-05","2030-01-06"]){
+  db.prepare("INSERT INTO cards(day,version,image) VALUES(?,?,?)").run(day,"weekend",new Uint8Array([0]));
+  await click("day:"+day);
+  assert.equal(menus.at(-1)[0],"week:2029-12-24");
+}
+await click("week:2029-12-31");
+assert.deepEqual(menus.at(-1),days);
+await push("e");
+assert.equal(notices().length,4);
+Date.now=()=>Date.parse("2030-01-05T05:00:00Z");
+await click("week:2029-12-31");
+assert.match(texts.at(-1),/Учебная неделя закончилась/);
+assert.equal(menus.at(-1)[0],"week:2030-01-07");
 Date.now=()=>Date.parse("2030-01-06T18:59:59Z");
 await click("/schedule");
 assert.equal(menus.at(-1)[0],"week:2029-12-31");

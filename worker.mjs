@@ -17,15 +17,18 @@ async function telegram(env,method,data) {
   return result.result;
 }
 
-const weekdayNames = ["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"];
+const weekdayNames = ["Понедельник","Вторник","Среда","Четверг","Пятница"];
 const localClock = () => new Date(Date.now()+5*3600000).toISOString().slice(11,16);
 const addDays = (day,n) => new Date(Date.parse(day+"T00:00:00Z")+n*86400000).toISOString().slice(0,10);
-const monday = day => addDays(day,-((new Date(day).getUTCDay()+6)%7));
+const weekday = day => (new Date(day).getUTCDay()+6)%7;
+const schoolDay = day => weekday(day)<weekdayNames.length;
+const monday = day => addDays(day,-weekday(day));
+const friday = start => addDays(start,4);
 const shortDate = day => day.slice(8)+"."+day.slice(5,7);
-const range = start => shortDate(start)+" – "+shortDate(addDays(start,6));
+const range = start => shortDate(start)+" – "+shortDate(friday(start));
 const button = (text,callback_data) => ({text,callback_data});
 const backHome = button("🏠 Главное меню","menu");
-const available = "(day > ? OR (day = ? AND end_time > ?))";
+const available = "strftime('%w',day) BETWEEN '1' AND '5' AND (day > ? OR (day = ? AND end_time > ?))";
 const fields = "day,version,file_id,CASE WHEN file_id IS NULL THEN image END AS image";
 
 async function replacePhoto(env,chat,cb,row,caption,keyboard){
@@ -57,7 +60,7 @@ async function picker(env,chat,cb,action) {
   const start=monday(today()), next=addDays(start,7);
   const display=(text,inline_keyboard)=>displayMenu(env,chat,cb,text,{inline_keyboard});
   const [,kind,day]=/^(week|all|day|page):(\d{4}-\d{2}-\d{2})$/.exec(action)||[];
-  const valid=(kind==="day" || kind==="page") ? day>=start && day<addDays(next,7) && !Number.isNaN(Date.parse(day))
+  const valid=(kind==="day" || kind==="page") ? day>=start && day<addDays(next,7) && schoolDay(day)
                            : day===start || day===next;
   if(!valid){
     return display("📅 Группа "+env.GROUP+"\nВыбери неделю.",[
@@ -67,7 +70,7 @@ async function picker(env,chat,cb,action) {
     ]);
   }
   const first=monday(day);
-  const last=addDays(first,6);
+  const last=friday(first);
   const {results}=await env.DB.prepare("SELECT day,end_time FROM cards WHERE day BETWEEN ? AND ? ORDER BY day")
     .bind(first,last).all();
   const open=results.filter(r=>r.day>today() || (r.day===today() && r.end_time>localClock()));
@@ -87,7 +90,7 @@ async function picker(env,chat,cb,action) {
           keyboard.push(arrows);
         }
         keyboard.push([button("‹ Назад","week:"+first)]);
-        const label=weekdayNames[(new Date(selected).getUTCDay()+6)%7]+" · "+shortDate(selected);
+        const label=weekdayNames[weekday(selected)]+" · "+shortDate(selected);
         const counter=weekly?"  •  "+(index+1)+" из "+open.length:"";
         return replacePhoto(env,chat,cb,row,label+counter,{inline_keyboard:keyboard});
       }
@@ -95,13 +98,15 @@ async function picker(env,chat,cb,action) {
   }
   const title=(first===start?"Текущая неделя":"Следующая неделя")+" · "+range(first);
   const rows=open.map(r=>{
-    const i=(new Date(r.day).getUTCDay()+6)%7;
+    const i=weekday(r.day);
     return [button(weekdayNames[i]+" · "+shortDate(r.day)+(r.day===today()?" · сегодня":""),"day:"+r.day)];
   });
   let note="Выбери день или посмотри все доступные дни.";
   if(rows.length) rows.push([button("📅 Вся неделя","all:"+first)]);
+  else if(last<today()) note="Учебная неделя закончилась.";
   else note=results.length ? "На эту неделю больше нет доступных занятий." : "Расписание ещё не опубликовано";
   if(kind==="day" || kind==="page")note="Карточка за "+shortDate(day)+" уже недоступна.\n"+note;
+  if(!open.length && first===start) rows.push([button("Следующая неделя · "+range(next),"week:"+next)]);
   rows.push([button("‹ Выбрать неделю","show"),backHome]);
   return display(title+"\n\n"+note,rows);
 }
@@ -197,7 +202,7 @@ async function publish(env,request,ctx){
   if(Object.keys(versions).length>21)return answer(400);
   for(const [day,version] of Object.entries(versions)){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!/^[a-f0-9]{64}$/.test(version))return answer(400);
-    if(day<today())continue;
+    if(day<today() || !schoolDay(day))continue;
     const photo=form.get(day);
     if(!photo||photo.size>1500000)return answer(400);
     const end=ends[day]??null;
