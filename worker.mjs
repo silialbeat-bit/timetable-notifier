@@ -41,22 +41,79 @@ async function sendCards(env,chat,rows,caption) {
   if(writes.length) await env.DB.batch(writes);
 }
 
-async function deliver(env,chat,force=false) {
+const weekdayNames = ["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"];
+const localClock = () => new Date(Date.now()+5*3600000).toISOString().slice(11,16);
+const addDays = (day,n) => new Date(Date.parse(day+"T00:00:00Z")+n*86400000).toISOString().slice(0,10);
+const monday = day => addDays(day,-((new Date(day).getUTCDay()+6)%7));
+const shortDate = day => day.slice(8)+"."+day.slice(5,7);
+const range = start => shortDate(start)+" – "+shortDate(addDays(start,6));
+const button = (text,callback_data) => ({text,callback_data});
+const backHome = button("🏠 Главное меню","menu");
+const available = "(day > ? OR (day = ? AND end_time > ?))";
+const fields = "day,version,file_id,CASE WHEN file_id IS NULL THEN image END AS image";
+
+async function picker(env,chat,cb,action) {
+  const start=monday(today()), next=addDays(start,7);
+  const display=async(text,inline_keyboard)=>{
+    const data={chat_id:chat,text,reply_markup:{inline_keyboard}};
+    if(cb) {
+      try {return await telegram(env,"editMessageText",{...data,message_id:cb.message.message_id});}
+      catch(e){if(e.code!==400) throw e;}
+    }
+    return telegram(env,"sendMessage",data);
+  };
+  const [,kind,day]=/^(week|all|day):(\d{4}-\d{2}-\d{2})$/.exec(action)||[];
+  const valid=kind==="day" ? day>=start && day<addDays(next,7) && !Number.isNaN(Date.parse(day))
+                           : day===start || day===next;
+  if(!valid){
+    return display("📅 Группа "+env.GROUP+"\nВыбери неделю.",[
+      [button("Текущая неделя · "+range(start),"week:"+start)],
+      [button("Следующая неделя · "+range(next),"week:"+next)],
+      [backHome]
+    ]);
+  }
+  const first=kind==="day"?monday(day):day;
+  const last=addDays(first,6);
+  if(kind!=="week"){
+    const {results}=await env.DB.prepare("SELECT "+fields+" FROM cards WHERE "+available+
+      " AND day BETWEEN ? AND ? ORDER BY day").bind(today(),today(),localClock(),kind==="day"?day:first,kind==="day"?day:last).all();
+    if(results.length){
+      const title=kind==="day"?shortDate(day):range(first);
+      return sendCards(env,chat,results,"Расписание • Группа "+env.GROUP+" • "+title);
+    }
+  }
+  const {results}=await env.DB.prepare("SELECT day,end_time FROM cards WHERE day BETWEEN ? AND ? ORDER BY day")
+    .bind(first,last).all();
+  const open=results.filter(r=>r.day>today() || (r.day===today() && r.end_time>localClock()));
+  const title=(first===start?"Текущая неделя":"Следующая неделя")+" · "+range(first);
+  const rows=open.map(r=>{
+    const i=(new Date(r.day).getUTCDay()+6)%7;
+    return [button(weekdayNames[i]+" · "+shortDate(r.day)+(r.day===today()?" · сегодня":""),"day:"+r.day)];
+  });
+  let note="Выбери день или посмотри все доступные дни.";
+  if(rows.length) rows.push([button("📅 Вся неделя","all:"+first)]);
+  else note=results.length ? "На эту неделю больше нет доступных занятий." : "Расписание ещё не опубликовано";
+  if(kind==="day")note="Карточка за "+shortDate(day)+" уже недоступна.\n"+note;
+  rows.push([button("‹ Выбрать неделю","show"),backHome]);
+  return display(title+"\n\n"+note,rows);
+}
+
+async function deliver(env,chat) {
   const db=env.DB;
   const sub=await db.prepare("SELECT seen FROM subscriber WHERE chat=?").bind(chat).first();
-  if(!force && !sub) return;
-  const seen=JSON.parse(sub?.seen||"{}");
-  const {results}=await db.prepare("SELECT day,version,file_id,CASE WHEN file_id IS NULL THEN image END AS image FROM cards WHERE day>=? ORDER BY day LIMIT 21").bind(today()).all();
-  const rows=results.filter(r=>force||seen[r.day]!==r.version);
-  if(!rows.length && force) await telegram(env,"sendMessage",{chat_id:chat,text:sub?"На ближайшие дни расписания пока нет. Пришлю его после публикации.":"На ближайшие дни расписания пока нет."});
+  if(!sub) return;
+  const seen=JSON.parse(sub.seen);
+  const {results}=await db.prepare("SELECT "+fields+" FROM cards WHERE "+available+" ORDER BY day LIMIT 21")
+    .bind(today(),today(),localClock()).all();
+  const rows=results.filter(r=>seen[r.day]!==r.version);
   for(let i=0;i<rows.length;i+=10){
     const batch=rows.slice(i,i+10);
-    await sendCards(env,chat,batch,(force?"Расписание":"Новое расписание")+" • Группа "+env.GROUP);
+    await sendCards(env,chat,batch,"Новое расписание"+" • Группа "+env.GROUP);
     for(const row of batch) seen[row.day]=row.version;
     if(sub) await db.prepare("UPDATE subscriber SET seen=? WHERE chat=?")
       .bind(JSON.stringify(Object.fromEntries(Object.entries(seen).filter(([d])=>d>=today()))),chat).run();
   }
-  if(sub) await db.prepare("UPDATE subscriber SET due=2147483647 WHERE chat=? AND NOT EXISTS (SELECT 1 FROM cards WHERE day>=? AND version IS NOT json_extract(subscriber.seen, '$.\"'||day||'\"'))").bind(chat,today()).run();
+  if(sub) await db.prepare("UPDATE subscriber SET due=2147483647 WHERE chat=? AND NOT EXISTS (SELECT 1 FROM cards WHERE "+available+" AND version IS NOT json_extract(subscriber.seen, '$.\"'||day||'\"'))").bind(chat,today(),today(),localClock()).run();
 }
 
 async function handle(env,update) {
@@ -64,30 +121,40 @@ async function handle(env,update) {
   const message=cb?.message||update.message;
   if(message?.chat?.type!=="private" || (cb&&cb.from.id!==message.chat.id)) return;
   const chat=String(message.chat.id);
-  const action=cb?.data||message.text?.split(/\s/)[0];
-  if(cb) await telegram(env,"answerCallbackQuery",{callback_query_id:cb.id}).catch(()=>{});
-  if(!["/start","/menu","/schedule","/stop","on","off","show"].includes(action)) return;
+  let action;
+  if(cb){
+    await telegram(env,"answerCallbackQuery",{callback_query_id:cb.id}).catch(()=>{});
+    if(!["on","off","show","menu"].includes(cb.data) && !/^(week|all|day):\d{4}-\d{2}-\d{2}$/.test(cb.data)) return;
+    action=cb.data;
+  } else {
+    const command=message.text?.split(/\s/)[0];
+    if(command==="/start" || command==="/menu") action="menu";
+    else if(command==="/schedule") action="show";
+    else return;
+  }
   const db=env.DB;
+  if(action==="show" || action.includes(":"))return picker(env,chat,cb,action);
   const old=await db.prepare("SELECT 1 FROM subscriber WHERE chat=?").bind(chat).first();
-  let active=!!old, show=false;
-  let text="📅 Расписание группы "+env.GROUP+"\n\n"+(active?"Уведомления включены.":"Подпишись, чтобы получить актуальное расписание и узнавать об изменениях.");
+  let active=!!old;
+  let text="📅 Расписание группы "+env.GROUP+"\n\n"+(active?"Ты уже подписан на уведомления.":"Расписание можно посмотреть без подписки. Чтобы получать обновления, нажми «Подписаться на уведомления».");
   if(action==="on"){
-    await db.prepare("INSERT OR IGNORE INTO subscriber(chat,due) VALUES(?,?)").bind(chat,now()+90).run();
-    text=active?"Уведомления уже включены.":"🔔 Подписка оформлена. Буду присылать изменения группы "+env.GROUP+".";
-    show=!active;
+    // Snapshot the published versions atomically so a later update cannot be lost.
+    const inserted=await db.prepare(
+      "INSERT OR IGNORE INTO subscriber(chat,seen,due) "+
+      "SELECT ?,json_group_object(day,version),2147483647 FROM cards WHERE day>=?"
+    ).bind(chat,today()).run();
+    text=inserted.meta.changes
+      ? "🔔 Подписка оформлена. Пришлю новое расписание группы "+env.GROUP+" и изменения, когда они появятся."
+      : "Уведомления уже включены.";
     active=true;
-  } else if(action==="off"||action==="/stop"){
+  } else if(action==="off"){
     await db.prepare("DELETE FROM subscriber WHERE chat=?").bind(chat).run();
     active=false;
     text="Уведомления отключены. Можно подписаться снова.";
-  } else if(action==="show"||action==="/schedule"){
-    await deliver(env,chat,true);
-    return;
   }
   const body={chat_id:chat,text,reply_markup:menu(active)};
   if(cb) await telegram(env,"editMessageText",{...body,message_id:message.message_id}).catch(()=>telegram(env,"sendMessage",body));
   else await telegram(env,"sendMessage",body);
-  if(show) await deliver(env,chat,true);
 }
 
 async function dispatch(env){
@@ -105,14 +172,20 @@ async function publish(env,request,ctx){
   const form=await request.formData();
   const updates=[];
   const versions=JSON.parse(form.get("versions"));
+  const ends=JSON.parse(form.get("ends")||"{}");
   if(Object.keys(versions).length>21)return answer(400);
   for(const [day,version] of Object.entries(versions)){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!/^[a-f0-9]{64}$/.test(version))return answer(400);
     if(day<today())continue;
     const photo=form.get(day);
     if(!photo||photo.size>1500000)return answer(400);
-    updates.push(env.DB.prepare("INSERT INTO cards(day,version,image) VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET version=excluded.version,image=excluded.image,file_id=NULL WHERE cards.version!=excluded.version")
-      .bind(day,version,await photo.arrayBuffer()));
+    const end=ends[day]??null;
+    if(end!==null && !/^([01]\d|2[0-3]):[0-5]\d$/.test(end))return answer(400);
+    updates.push(env.DB.prepare(
+      "INSERT INTO cards(day,version,image,end_time) VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET "+
+      "version=excluded.version,image=excluded.image,file_id=NULL,end_time=COALESCE(excluded.end_time,cards.end_time) "+
+      "WHERE cards.version!=excluded.version OR (excluded.end_time IS NOT NULL AND cards.end_time IS NOT excluded.end_time)")
+      .bind(day,version,await photo.arrayBuffer(),end));
   }
   if(updates.length){
     updates.push(env.DB.prepare("UPDATE subscriber SET due=0 WHERE due=2147483647"));

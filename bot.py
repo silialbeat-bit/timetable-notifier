@@ -8,13 +8,13 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-from cards import render
+from cards import render, timing
 from schedule import links, fetch, extract, GROUP
 
 STATE = Path(__file__).with_name("history.json")
 
 
-def publish(photos, versions):
+def publish(photos, versions, ends):
     boundary = secrets.token_hex(18)
     body = bytearray()
 
@@ -24,6 +24,7 @@ def publish(photos, versions):
         body.extend(b"\r\n")
 
     part("versions", json.dumps(versions).encode())
+    part("ends", json.dumps(ends).encode())
     for day, image in photos.items():
         part(day, image, '; filename="card.png"\r\nContent-Type: image/png')
     body.extend(f"--{boundary}--\r\n".encode())
@@ -49,17 +50,18 @@ def check():
         key = hashlib.sha256((period or link).encode()).hexdigest()
         if not manual and history.get(key, {}).get("published") == raw:
             continue
-        photos, versions = {}, {}
+        photos, versions, ends = {}, {}, {}
         for date, lessons in sorted(extract(data, period).items()):
             if date < today:
                 continue
             day = date.isoformat()
+            ends[day] = max((timing(date.weekday(), row[0])[1] for row in lessons), default="00:00")
             photos[day] = render(date, GROUP, lessons)
             versions[day] = hashlib.sha256(repr(lessons).encode()).hexdigest()
         if photos:
             for pause in (5, 15, 30, 0):
                 try:
-                    publish(photos, versions)
+                    publish(photos, versions, ends)
                     break
                 except (URLError, TimeoutError) as error:
                     print("Sync unavailable", type(getattr(error,"reason",error)).__name__,getattr(error,"code",""))
