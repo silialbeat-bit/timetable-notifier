@@ -77,24 +77,40 @@ def extract(data,period):
                 j=fields.index(GROUP+"группа")
                 if j<2 or j+2>=len(fields) or "кабин" not in fields[j+2] or "преподав" not in fields[j+1]:
                     continue
-                days={}
-                for row in rows[i+1:]:
-                    label,num,subject,teacher,room=[clean(row[k]) for k in (0,1,j,j+1,j+2)]
-                    if label:
-                        date=parse_date(label,period)
-                        days.setdefault(date,[])
-                    if subject or teacher or room:
-                        if not days or not subject or not num.isdigit():
-                            raise ValueError("Invalid lesson")
-                        days[date].append((int(num),subject,teacher,room))
+                days = parse_rows(rows[i+1:], j, period)
                 if days:
                     return days
     raise ValueError("No matching table")
 
 
+WEEKDAYS = "понедельник вторник среда четверг пятница суббота воскресенье".split()
+
+
+def parse_rows(rows, column, period):
+    days = {}
+    date = None
+    for row in rows:
+        label, num, subject, teacher, room = [
+            clean(row[k]) for k in (0, 1, column, column+1, column+2)
+        ]
+        if label:
+            # One-day PDFs use the full weekly form with blank, undated weekdays.
+            # Reset the date so no row can leak into the preceding day.
+            date = None if label.casefold() in WEEKDAYS else parse_date(label, period)
+            if date is not None:
+                days.setdefault(date, [])
+        if not (subject or teacher or room):
+            continue
+        if date is None:
+            raise ValueError("Lesson without a dated weekday")
+        if not subject or not num.isdigit():
+            raise ValueError("Invalid lesson")
+        days[date].append((int(num), subject, teacher, room))
+    return days
+
+
 def parse_date(label,period):
     months="января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
-    weekdays="понедельник вторник среда четверг пятница суббота воскресенье".split()
     match=re.search(r"([а-яё]+)\s*(\d{1,2})\s*([а-яё]+)",label.lower())
     if not match:
         raise ValueError("Unknown date")
@@ -102,6 +118,6 @@ def parse_date(label,period):
     dates=[datetime.strptime(d,"%d.%m.%Y").date() for d in re.findall(r"\d{2}\.\d{2}\.\d{4}",period)]
     for year in sorted({d.year for d in dates}):
         candidate=datetime(year,month,day).date()
-        if candidate.weekday()==weekdays.index(match[1]) and (len(dates)<2 or min(dates)<=candidate<=max(dates)):
+        if candidate.weekday()==WEEKDAYS.index(match[1]) and (len(dates)<2 or min(dates)<=candidate<=max(dates)):
             return candidate
     raise ValueError("Weekday or period mismatch")
