@@ -106,7 +106,6 @@ async function picker(env,chat,cb,action) {
   else if(last<today()) note="Учебная неделя закончилась.";
   else note=results.length ? "На эту неделю больше нет доступных занятий." : "Расписание ещё не опубликовано";
   if(kind==="day" || kind==="page")note="Карточка за "+shortDate(day)+" уже недоступна.\n"+note;
-  if(!open.length && first===start) rows.push([button("Следующая неделя · "+range(next),"week:"+next)]);
   rows.push([button("‹ Выбрать неделю","show"),backHome]);
   return display(title+"\n\n"+note,rows);
 }
