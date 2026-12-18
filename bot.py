@@ -8,13 +8,14 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from teachers import sync
 from cards import render, timing
-from schedule import links, fetch, extract, GROUP
+from schedule import links, fetch, extract, GROUP, Links, URL
 
 STATE = Path(__file__).with_name("history.json")
 
 
-def publish(photos, versions, ends):
+def publish(photos, versions, ends, staff=None):
     boundary = secrets.token_hex(18)
     body = bytearray()
 
@@ -25,6 +26,8 @@ def publish(photos, versions, ends):
 
     part("versions", json.dumps(versions).encode())
     part("ends", json.dumps(ends).encode())
+    if staff is not None:
+        part("staff", json.dumps(staff).encode())
     for day, image in photos.items():
         part(day, image, '; filename="card.png"\r\nContent-Type: image/png')
     body.extend(f"--{boundary}--\r\n".encode())
@@ -42,8 +45,11 @@ def check():
     history = json.loads(STATE.read_text(encoding="utf-8"))
     today = datetime.now(timezone(timedelta(hours=5))).date()
     manual = os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch"
-    for link, period in links(today):
-        data = fetch(link)
+    page=Links()
+    page.feed(fetch(URL).decode("utf-8"))
+    cache={}
+    for link, period in links(today,page):
+        data = cache[link] = fetch(link)
         if not data.startswith(b"%PDF-"):
             raise ValueError("Invalid PDF")
         raw = hashlib.sha256(data).hexdigest()
@@ -71,6 +77,9 @@ def check():
             print("Cards synced:", len(photos))
             history[key] = {"published":raw}
             STATE.write_text(json.dumps(history, indent=2, sort_keys=True), encoding="utf-8")
+
+    sync(page.all_groups, today, cache, history, manual, publish)
+    STATE.write_text(json.dumps(history, indent=2, sort_keys=True), encoding="utf-8")
 
 
 if __name__ == "__main__":

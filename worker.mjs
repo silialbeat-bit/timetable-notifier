@@ -4,7 +4,8 @@ const now = () => Math.floor(Date.now()/1000);
 const today = () => new Date(Date.now()+18000000).toISOString().slice(0,10);
 const menu = active => ({inline_keyboard:[
   [{text:active?"🔕 Отписаться":"🔔 Подписаться на уведомления", callback_data:active?"off":"on"}],
-  [{text:"📅 Показать расписание",callback_data:"show"}]
+  [{text:"📅 Показать расписание",callback_data:"show"}],
+  [{text:"👩‍🏫 Расписание преподавателей",callback_data:"staff:0"}]
 ]});
 
 async function telegram(env,method,data) {
@@ -44,8 +45,9 @@ async function replacePhoto(env,chat,cb,row,caption,keyboard){
   }
   const msg=await telegram(env,"editMessageMedia",form);
   if(row && !row.file_id && msg?.photo?.length){
-    await env.DB.prepare("UPDATE cards SET file_id=? WHERE day=? AND version=?")
-      .bind(msg.photo.at(-1).file_id,row.day,row.version).run();
+    const target=row.teacher?"teacher_cards":"cards";
+    await env.DB.prepare("UPDATE "+target+" SET file_id=? WHERE day=? AND version=?"+(row.teacher?" AND teacher=?":""))
+      .bind(msg.photo.at(-1).file_id,row.day,row.version,...(row.teacher?[row.teacher]:[])).run();
   }
 }
 
@@ -56,30 +58,56 @@ async function displayMenu(env,chat,cb,text,reply_markup){
   return telegram(env,"editMessageText",{...body,message_id:cb.message.message_id});
 }
 
-async function picker(env,chat,cb,action) {
+const staffAction=/^(?:staff:\d{1,3}|t[0-9a-f]{16}:(?:show|(?:week|day|all|page):\d{4}-\d{2}-\d{2}))$/;
+
+async function teachers(env,chat,cb,action){
+  const {results}=await env.DB.prepare("SELECT DISTINCT teacher,name FROM teacher_cards WHERE "+available+" AND day<=? ORDER BY name")
+    .bind(today(),today(),localClock(),friday(addDays(monday(today()),7))).all();
+  const [,id,choice]=/^t([0-9a-f]{16}):(.+)$/.exec(action)||[];
+  const idx=results.findIndex(r=>r.teacher===id);
+  const size=10;
+  if(idx>=0)return picker(env,chat,cb,choice,results[idx],Math.floor(idx/size));
+  const page=Math.min(Number(action.split(":")[1])||0,Math.max(0,Math.ceil(results.length/size)-1));
+  const rows=results.slice(page*size,(page+1)*size).map(r=>[button(r.name,"t"+r.teacher+":show")]);
+  const nav=[];
+  if(page>0)nav.push(button("‹ Назад","staff:"+(page-1)));
+  if((page+1)*size<results.length)nav.push(button("Далее ›","staff:"+(page+1)));
+  if(nav.length)rows.push(nav);
+  rows.push([backHome]);
+  const hint=results.length?"Выбери преподавателя. Показаны преподаватели с предстоящими занятиями.":"Расписание ещё не опубликовано";
+  return displayMenu(env,chat,cb,"👩‍🏫 Расписание преподавателей\n\n"+hint,{inline_keyboard:rows});
+}
+
+async function picker(env,chat,cb,action,staff=null,page=0) {
+  const titlePrefix=staff?staff.name+"\n":"";
+  const table=staff?"teacher_cards":"cards";
+  const filter=staff?" AND teacher=?":"";
+  const params=staff?[staff.teacher]:[];
+  const scope=rows=>rows.map(row=>row.map(b=>staff && b.callback_data!=="menu" && !b.callback_data.startsWith("staff:")
+    ?button(b.text,"t"+staff.teacher+":"+b.callback_data):b));
   const start=monday(today()), next=addDays(start,7);
-  const display=(text,inline_keyboard)=>displayMenu(env,chat,cb,text,{inline_keyboard});
+  const display=(text,inline_keyboard)=>displayMenu(env,chat,cb,titlePrefix+text,{inline_keyboard:scope(inline_keyboard)});
   const [,kind,day]=/^(week|all|day|page):(\d{4}-\d{2}-\d{2})$/.exec(action)||[];
   const valid=(kind==="day" || kind==="page") ? day>=start && day<addDays(next,7) && schoolDay(day)
                            : day===start || day===next;
   if(!valid){
-    return display("📅 Группа "+env.GROUP+"\nВыбери неделю.",[
+    return display((staff?"":"📅 Группа "+env.GROUP+"\n")+"Выбери неделю.",[
       [button("Текущая неделя · "+range(start),"week:"+start)],
       [button("Следующая неделя · "+range(next),"week:"+next)],
-      [backHome]
+      staff?[button("‹ Преподаватели","staff:"+page),backHome]:[backHome]
     ]);
   }
   const first=monday(day);
   const last=friday(first);
-  const {results}=await env.DB.prepare("SELECT day,end_time FROM cards WHERE day BETWEEN ? AND ? ORDER BY day")
-    .bind(first,last).all();
+  const {results}=await env.DB.prepare("SELECT day,end_time FROM "+table+" WHERE day BETWEEN ? AND ?"+filter+" ORDER BY day")
+    .bind(first,last,...params).all();
   const open=results.filter(r=>r.day>today() || (r.day===today() && r.end_time>localClock()));
   if(kind!=="week" && open.length){
     const index=kind==="all"?0:open.findIndex(r=>r.day===day);
     if(index>=0){
       const selected=open[index].day;
-      const row=await env.DB.prepare("SELECT "+fields+" FROM cards WHERE day=? AND "+available)
-        .bind(selected,today(),today(),localClock()).first();
+      const row=await env.DB.prepare("SELECT "+fields+" FROM "+table+" WHERE day=? AND "+available+filter)
+        .bind(selected,today(),today(),localClock(),...params).first();
       if(row){
         const keyboard=[];
         const weekly=kind!=="day";
@@ -92,7 +120,7 @@ async function picker(env,chat,cb,action) {
         keyboard.push([button("‹ Назад","week:"+first)]);
         const label=weekdayNames[weekday(selected)]+" · "+shortDate(selected);
         const counter=weekly?"  •  "+(index+1)+" из "+open.length:"";
-        return replacePhoto(env,chat,cb,row,label+counter,{inline_keyboard:keyboard});
+        return replacePhoto(env,chat,cb,{...row,teacher:staff?.teacher},titlePrefix+label+counter,{inline_keyboard:scope(keyboard)});
       }
     }
   }
@@ -151,6 +179,7 @@ async function handle(env,update) {
   let action;
   if(cb){
     await telegram(env,"answerCallbackQuery",{callback_query_id:cb.id}).catch(()=>{});
+    if(staffAction.test(cb.data))return teachers(env,chat,cb,cb.data);
     if(!["on","off","show","menu"].includes(cb.data) && !/^(week|all|day|page):\d{4}-\d{2}-\d{2}$/.test(cb.data)) return;
     action=cb.data;
   } else {
@@ -193,8 +222,31 @@ async function dispatch(env){
   }
 }
 
+async function publishStaff(env,form){
+  const {day,teachers}=JSON.parse(form.get("staff"));
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!schoolDay(day))return answer(400);
+  if(day<today())return answer();
+  const updates=[];
+  const ids=Object.keys(teachers);
+  if(!ids.length || ids.length>48)return answer(400);
+  updates.push(env.DB.prepare("DELETE FROM teacher_cards WHERE day=? AND teacher NOT IN ("+ids.map(()=>"?").join(",")+")").bind(day,...ids));
+  for(const [id,[name,end,version]] of Object.entries(teachers)){
+    const photo=form.get(id);
+    if(!/^[a-f0-9]{16}$/.test(id)||!name||name.length>80||!/^\d\d:\d\d$/.test(end)||
+       !/^[a-f0-9]{64}$/.test(version)||!photo?.size||photo.size>1500000)return answer(400);
+    updates.push(env.DB.prepare(
+      "INSERT INTO teacher_cards(teacher,name,day,end_time,version,image) VALUES(?,?,?,?,?,?) "+
+      "ON CONFLICT(teacher,day) DO UPDATE SET end_time=excluded.end_time,version=excluded.version,image=excluded.image,file_id=NULL "+
+      "WHERE teacher_cards.version!=excluded.version OR teacher_cards.end_time!=excluded.end_time")
+      .bind(id,name,day,end,version,await photo.arrayBuffer()));
+  }
+  await env.DB.batch(updates);
+  return answer();
+}
+
 async function publish(env,request,ctx){
   const form=await request.formData();
+  if(form.has("staff"))return publishStaff(env,form);
   const updates=[];
   const versions=JSON.parse(form.get("versions"));
   const ends=JSON.parse(form.get("ends")||"{}");
@@ -243,6 +295,7 @@ export default {
   },
   async scheduled(event,env,ctx){
     await env.DB.batch([env.DB.prepare("DELETE FROM cards WHERE day<?").bind(today()),
+      env.DB.prepare("DELETE FROM teacher_cards WHERE day<?").bind(today()),
       env.DB.prepare("DELETE FROM events WHERE ts<?").bind(now()-86400)]);
     await dispatch(env);
   }

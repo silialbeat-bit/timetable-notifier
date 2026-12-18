@@ -38,7 +38,7 @@ def wrap(text,face,width):
 def timing(weekday,number):
     return (MONDAY if weekday==0 else NORMAL)[number].split()
 
-def render(date,group,lessons):
+def render(date,group,lessons,*,lecturer=False):
     weekday=date.weekday()
     name="Понедельник Вторник Среда Четверг Пятница Суббота Воскресенье".split()[weekday]
     plan=[]
@@ -72,10 +72,13 @@ def render(date,group,lessons):
     draw.text((103,118),str(date.day),font=font(54,True),anchor="mm",fill=RED)
     label(190,48,name,62,True)
     label(192,124,date.strftime("%d.%m.%Y"),36,False,MUTED)
-    group_label="Группа "+group
-    draw.text((1152,100),group_label,font=font(43,True),fill=RED,anchor="rm")
+    group_label=group if lecturer else "Группа "+group
+    size=43
+    while font(size,True).getlength(group_label)>500 and size>22:
+        size-=1
+    draw.text((1152,100),group_label,font=font(size,True),fill=RED,anchor="rm")
     draw.rectangle((0,199,1199,277),fill="#F3F6F8")
-    for x,t in [(48,"Время"),(260,"Занятие"),(843,"Информация")]:
+    for x,t in [(48,"Время"),(260,"Занятие"),(843,"Кабинет и группа" if lecturer else "Информация")]:
         label(x,224,t,34,True,MUTED)
     y=278
     if not plan:

@@ -18,6 +18,7 @@ class Links(HTMLParser):
     def __init__(self):
         super().__init__()
         self.files = {}
+        self.all_groups = {}
         self.href = ""
 
     def handle_starttag(self, tag, attrs):
@@ -38,7 +39,7 @@ class Links(HTMLParser):
         if parts.hostname not in ("www.fa.ru", "fa.ru") or parts.scheme != "https":
             return
         name = unquote(parts.path.split("/")[-1])
-        if not name.lower().endswith(".pdf") or not re.search(rf"(?<!\d){re.escape(GROUP)}(?!\d)", self.label+" "+name):
+        if not name.lower().endswith(".pdf"):
             return
         dates = []
         for s in re.findall(r"\d{1,2}\.\d{1,2}\.20\d\d", name):
@@ -46,11 +47,15 @@ class Links(HTMLParser):
                 dates.append(datetime.strptime(s, "%d.%m.%Y").date())
             except ValueError:
                 pass
-        self.files[link] = dates
+        if dates and re.search("групп|grupp", self.label+" "+name, re.I):
+            self.all_groups[link] = dates
+        if re.search(rf"(?<!\d){re.escape(GROUP)}(?!\d)", self.label+" "+name):
+            self.files[link] = dates
 
-def links(today):
-    page = Links()
-    page.feed(fetch(URL).decode("utf-8"))
+def links(today,page=None):
+    if page is None:
+        page = Links()
+        page.feed(fetch(URL).decode("utf-8"))
     if not page.files:
         raise RuntimeError("На сайте нет PDF для группы")
     for link, dates in page.files.items():
